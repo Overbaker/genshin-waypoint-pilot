@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "genshin-waypoint-pilot"
+version = "0.1.0"
+description = "Token-minimal hybrid Genshin Impact waypoint unlocking pilot combining 3D elevation planning, BetterGI 2D pathing, deterministic hygiene watchdog, and bounded Lumine 2 rescue."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+cv = ["opencv-python", "numpy"]
+win = ["pywin32", "psutil"]
+
+[project.scripts]
+waypoint-pilot = "waypoint_pilot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
