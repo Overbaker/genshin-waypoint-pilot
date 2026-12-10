@@ -15,4 +15,7 @@ scratch_state.json
 *.png
 *.jpg
 scratch/
+waypoint_pilot.json
+.env
+execution_data/
 

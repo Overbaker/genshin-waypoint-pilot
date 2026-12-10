@@ -1,0 +1,17 @@
+{
+  "_comment": "Copy to waypoint_pilot.json (git-ignored) or pass via --config / $WAYPOINT_PILOT_CONFIG. Every key can also be set as WAYPOINT_PILOT_<KEY_UPPERCASE>. Replace the <...> placeholders with your own values.",
+  "tp_path": "<BetterGI install dir>\\GameTask\\AutoTrackPath\\Assets\\tp.json",
+  "bgi_exe_path": "<BetterGI install dir>\\BetterGI.exe",
+  "bgi_log_dir": "",
+  "country": "纳塔",
+  "map_name": "Teyvat",
+  "top_k": 3,
+  "hygiene_interval_sec": 12.0,
+  "hop_timeout_sec": 95.0,
+  "max_stuck_warnings": 3,
+  "enable_lumine2": false,
+  "lumine2_script_path": "<Lumine 2 checkout>\\client\\start-lumine2.ps1",
+  "relay_health_url": "http://<relay-host>:<port>/health",
+  "lumine2_timeout_sec": 60.0,
+  "lumine2_max_steps": 220
+}

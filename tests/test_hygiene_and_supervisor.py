@@ -138,9 +138,9 @@ class Lumine2Test(TempDirMixin, unittest.TestCase):
         self.assertIsNone(stats["latency_ms"]["p95"])
 
     def test_command_is_bounded(self):
-        cfg = RunnerConfig()
+        cfg = RunnerConfig(lumine2_script_path="start-lumine2.ps1")
         cmd = build_lumine2_command(cfg, wp(5, 1, 2, 3, name="目标"), "north-east", "x.jsonl")
-        self.assertEqual(cmd[5], r"C:\lumine2\repo\client\start-lumine2.ps1")
+        self.assertEqual(cmd[5], "start-lumine2.ps1")
         for flag, val in {"-Game": "genshin_impact_cn", "-ProcessName": "YuanShen.exe", "-FrameSize": "960x540",
                           "-UserMousePauseMs": "1500", "-StartDelay": "3", "-MaxSteps": "220",
                           "-ExecutionDataPath": "x.jsonl"}.items():
@@ -166,14 +166,17 @@ class Lumine2Test(TempDirMixin, unittest.TestCase):
                     raise self.body
                 return Resp(json.dumps(self.body).encode())
 
-        self.assertTrue(check_relay_health(opener=Opener({"status": "ok", "busy": False}))["ok"])
-        self.assertFalse(check_relay_health(opener=Opener({"status": "ok", "busy": True}))["ok"])
-        bad = check_relay_health(opener=Opener(OSError("refused")))
+        url = "http://relay.invalid/health"
+        self.assertTrue(check_relay_health(url, opener=Opener({"status": "ok", "busy": False}))["ok"])
+        self.assertFalse(check_relay_health(url, opener=Opener({"status": "ok", "busy": True}))["ok"])
+        self.assertIn("not configured", check_relay_health("")["error"])
+        bad = check_relay_health(url, opener=Opener(OSError("refused")))
         self.assertFalse(bad["ok"])
         self.assertIn("refused", bad["error"])
 
     def test_runner_timeout_and_unhealthy(self):
-        cfg = RunnerConfig()
+        self.assertIn("not configured", Lumine2Runner(RunnerConfig()).rescue(wp(5, 0, 0, 0)).details)
+        cfg = RunnerConfig(lumine2_script_path="start-lumine2.ps1")
         seen = {}
 
         def ex(cmd, timeout):
@@ -351,6 +354,20 @@ class SupervisorTest(TempDirMixin, unittest.TestCase):
 
 
 class CliTest(TempDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # Isolate from any local waypoint_pilot.json / WAYPOINT_PILOT_* settings on the dev box.
+        self._cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self._env = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items()
+                                                 if not k.startswith("WAYPOINT_PILOT_")}, clear=True)
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        os.chdir(self._cwd)
+        super().tearDown()
+
     def call(self, *argv):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -387,7 +404,8 @@ class CliTest(TempDirMixin, unittest.TestCase):
     def test_live_refuses_without_windows_paths(self):
         tp = write_tp(self.tmp)
         missing = os.path.join(self.tmp, "missing")
-        problems = cli._live_preflight(RunnerConfig(bgi_exe_path=missing, bgi_log_dir=missing))
+        self.assertIn("bgi_exe_path is not configured", cli._live_preflight(RunnerConfig(tp_path=tp)))
+        problems = cli._live_preflight(RunnerConfig(tp_path=tp, bgi_exe_path=os.path.join(missing, "BetterGI.exe")))
         self.assertTrue(any("BetterGI not found" in p for p in problems))
         self.assertTrue(any("log dir not found" in p for p in problems))
         # Force the preflight to fail even on a real Windows+BetterGI box so tests never go live.
@@ -399,6 +417,22 @@ class CliTest(TempDirMixin, unittest.TestCase):
     def test_missing_tp_path(self):
         rc, out = self.call("plan", "--tp-path", os.path.join(self.tmp, "nope.json"))
         self.assertEqual(rc, 2)
+        rc, out = self.call("plan")
+        self.assertEqual(rc, 2)
+        self.assertIn("not configured", out)
+
+    def test_config_file_and_env(self):
+        tp = write_tp(self.tmp)
+        Path("waypoint_pilot.json").write_text(json.dumps({"tp_path": tp, "top_k": 1}), encoding="utf-8")
+        rc, out = self.call("plan", "--country", "纳塔")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.count("<-"), 4)  # top_k=1 from the auto-discovered config file
+        with mock.patch.dict(os.environ, {"WAYPOINT_PILOT_TOP_K": "2"}):
+            rc, out = self.call("plan", "--country", "纳塔")
+        self.assertGreater(out.count("<-"), 4)
+        rc, out = self.call("plan", "--config", "nope.json")
+        self.assertEqual(rc, 2)
+        self.assertIn("config file not found", out)
 
     def test_subprocess_module_entrypoint(self):
         tp = write_tp(self.tmp)

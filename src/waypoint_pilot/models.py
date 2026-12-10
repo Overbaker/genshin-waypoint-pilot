@@ -77,7 +77,14 @@ class HygieneEvent:
 
 @dataclass
 class RunnerConfig:
-    tp_path: str = r"C:\Program Files\BetterGI\GameTask\AutoTrackPath\Assets\tp.json"
+    """Runtime settings.
+
+    Machine-specific values (paths, relay URL) intentionally default to "" and
+    must come from a config file, WAYPOINT_PILOT_* env vars or CLI flags; see
+    `waypoint_pilot.config` and `config.example.json`.
+    """
+
+    tp_path: str = ""
     country: str = "纳塔"
     map_name: str = "Teyvat"
     top_k: int = 3
@@ -90,13 +97,21 @@ class RunnerConfig:
     enable_lumine2: bool = False
     lumine2_timeout_sec: float = 60.0
     lumine2_max_steps: int = 220
-    bgi_exe_path: str = r"C:\Program Files\BetterGI\BetterGI.exe"
+    lumine2_game: str = "genshin_impact_cn"
+    lumine2_process_name: str = "YuanShen.exe"
+    lumine2_frame_size: str = "960x540"
+    bgi_exe_path: str = ""
     bgi_group_name: str = "WaypointPilot"
     bgi_folder_name: str = "WaypointPilot"
-    bgi_log_dir: str = r"C:\Program Files\BetterGI\log"
-    lumine2_script_path: str = r"C:\lumine2\repo\client\start-lumine2.ps1"
-    relay_health_url: str = "http://100.73.98.27:8000/health"
+    bgi_log_dir: str = ""  # default: <dir of bgi_exe_path>/log
+    lumine2_script_path: str = ""
+    relay_health_url: str = ""
     revive_statue_first: bool = True
+
+    def resolved_bgi_log_dir(self) -> str:
+        if self.bgi_log_dir:
+            return self.bgi_log_dir
+        return os.path.join(os.path.dirname(self.bgi_exe_path), "log") if self.bgi_exe_path else ""
 
 
 def _unique(ids: list[int]) -> list[int]:

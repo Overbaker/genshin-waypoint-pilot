@@ -282,7 +282,7 @@ class BgiRunner:
         self.watchdog = watchdog
         self.executor = executor or SubprocessBgiExecutor(config.bgi_exe_path)
         self.user_dir = Path(user_dir) if user_dir else Path(config.bgi_exe_path).parent / "User"
-        self.log_path_fn = log_path_fn or (lambda: bgi_log_path(config.bgi_log_dir))
+        self.log_path_fn = log_path_fn or (lambda: bgi_log_path(config.resolved_bgi_log_dir()))
         self.sleep = sleep
         self.clock = clock
         self.parser = BgiLogParser(config.bgi_group_name)

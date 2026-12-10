@@ -1,4 +1,8 @@
-"""Command-line interface: plan / run / status."""
+"""Command-line interface: plan / run / status.
+
+Settings resolve as: built-in defaults < JSON config file (--config,
+$WAYPOINT_PILOT_CONFIG or ./waypoint_pilot.json) < WAYPOINT_PILOT_* env vars < flags.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +11,9 @@ import os
 import sys
 from pathlib import Path
 
+from .config import ConfigError, load_config, missing_live_settings
 from .models import PilotState, RunnerConfig
 from .planner import generate_plan, load_waypoints
-
-DEFAULTS = RunnerConfig()
 
 
 def _out(msg: str = "") -> None:
@@ -23,10 +26,10 @@ def _out(msg: str = "") -> None:
 
 
 def _add_common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--tp-path", default=DEFAULTS.tp_path)
-    p.add_argument("--country", default=DEFAULTS.country, help="empty string = all countries")
-    p.add_argument("--map-name", default=DEFAULTS.map_name)
-    p.add_argument("--top-k", type=int, default=DEFAULTS.top_k)
+    p.add_argument("--config", default=None, help="JSON config file (see config.example.json)")
+    p.add_argument("--tp-path", default=None, help="BetterGI tp.json (config: tp_path)")
+    p.add_argument("--country", default=None, help='country filter, "" = all (config: country)')
+    p.add_argument("--map-name", default=None)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,48 +38,70 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("plan", help="print elevation-aware Top-K itinerary")
     _add_common(p)
-    p.add_argument("--uphill-penalty", type=float, default=DEFAULTS.uphill_penalty)
-    p.add_argument("--deep-drop-penalty", type=float, default=DEFAULTS.deep_drop_penalty)
+    p.add_argument("--top-k", type=int, default=None)
+    p.add_argument("--uphill-penalty", type=float, default=None)
+    p.add_argument("--deep-drop-penalty", type=float, default=None)
     p.add_argument("--state-path", default=None)
     p.add_argument("--limit", type=int, default=15)
 
     r = sub.add_parser("run", help="run the supervisor (dry-run by default)")
     _add_common(r)
+    r.add_argument("--top-k", type=int, default=None)
     r.add_argument("--state-path", default="state.json")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true", default=True)
     mode.add_argument("--live", dest="dry_run", action="store_false")
     r.add_argument("--max-targets", type=int, default=None)
-    r.add_argument("--enable-lumine2", action="store_true")
-    r.add_argument("--hygiene-interval", type=float, default=DEFAULTS.hygiene_interval_sec)
-    r.add_argument("--hop-timeout", type=float, default=DEFAULTS.hop_timeout_sec)
+    r.add_argument("--enable-lumine2", action="store_true", default=None)
+    r.add_argument("--hygiene-interval", type=float, default=None)
+    r.add_argument("--hop-timeout", type=float, default=None)
 
     s = sub.add_parser("status", help="show persisted unlock / circuit-breaker state")
+    _add_common(s)
     s.add_argument("--state-path", default="state.json")
-    s.add_argument("--tp-path", default=None)
-    s.add_argument("--country", default=DEFAULTS.country)
-    s.add_argument("--map-name", default=DEFAULTS.map_name)
     s.add_argument("--history", type=int, default=10)
     return ap
 
 
-def _load(args) -> dict | None:
-    if not Path(args.tp_path).exists():
-        _out(f"error: tp.json not found: {args.tp_path}")
+_FLAG_TO_FIELD = {
+    "tp_path": "tp_path",
+    "country": "country",
+    "map_name": "map_name",
+    "top_k": "top_k",
+    "uphill_penalty": "uphill_penalty",
+    "deep_drop_penalty": "deep_drop_penalty",
+    "enable_lumine2": "enable_lumine2",
+    "hygiene_interval": "hygiene_interval_sec",
+    "hop_timeout": "hop_timeout_sec",
+}
+
+
+def _config(args) -> RunnerConfig:
+    overrides = {field: getattr(args, flag) for flag, field in _FLAG_TO_FIELD.items() if hasattr(args, flag)}
+    return load_config(args.config, overrides=overrides)
+
+
+def _load(cfg: RunnerConfig) -> dict | None:
+    if not cfg.tp_path:
+        _out("error: tp.json path not configured (use --tp-path, tp_path in the config file, "
+             "or WAYPOINT_PILOT_TP_PATH)")
         return None
-    return load_waypoints(args.tp_path, country=args.country or None, map_name=args.map_name)
+    if not Path(cfg.tp_path).exists():
+        _out(f"error: tp.json not found: {cfg.tp_path}")
+        return None
+    return load_waypoints(cfg.tp_path, country=cfg.country or None, map_name=cfg.map_name)
 
 
-def cmd_plan(args) -> int:
-    wps = _load(args)
+def cmd_plan(args, cfg: RunnerConfig) -> int:
+    wps = _load(cfg)
     if wps is None:
         return 2
     state = PilotState.load(args.state_path) if args.state_path else PilotState()
     statues = sum(1 for w in wps.values() if w.is_statue)
-    _out(f"country={args.country or '*'} map={args.map_name} statues={statues} waypoints={len(wps) - statues}")
+    _out(f"country={cfg.country or '*'} map={cfg.map_name} statues={statues} waypoints={len(wps) - statues}")
     _out(f"unlocked={len(state.unlocked_ids)} quest_locked={len(state.quest_locked_ids)}"
          + (" (no state: Statues used as roots)" if not state.unlocked_ids else ""))
-    plan = generate_plan(wps, state, args.top_k, args.uphill_penalty, args.deep_drop_penalty, limit=args.limit)
+    plan = generate_plan(wps, state, cfg.top_k, cfg.uphill_penalty, cfg.deep_drop_penalty, limit=args.limit)
     for n, (target, cands) in enumerate(plan, 1):
         _out(f"{n:3d}. [{target.type}] {target.id} {target.name} ({target.x:.1f}, {target.y:.1f}, h={target.h:.1f})")
         for c in cands:
@@ -87,38 +112,33 @@ def cmd_plan(args) -> int:
 
 
 def _live_preflight(cfg: RunnerConfig) -> list[str]:
-    problems = []
+    problems = [f"{name} is not configured" for name in missing_live_settings(cfg)]
     if os.name != "nt":
         problems.append(f"--live requires Windows (os.name={os.name!r})")
-    if not Path(cfg.bgi_exe_path).exists():
+    if cfg.bgi_exe_path and not Path(cfg.bgi_exe_path).exists():
         problems.append(f"BetterGI not found: {cfg.bgi_exe_path}")
-    if not Path(cfg.bgi_log_dir).is_dir():
-        problems.append(f"BetterGI log dir not found: {cfg.bgi_log_dir}")
-    if cfg.enable_lumine2 and not Path(cfg.lumine2_script_path).exists():
+    log_dir = cfg.resolved_bgi_log_dir()
+    if log_dir and not Path(log_dir).is_dir():
+        problems.append(f"BetterGI log dir not found: {log_dir}")
+    if cfg.enable_lumine2 and cfg.lumine2_script_path and not Path(cfg.lumine2_script_path).exists():
         problems.append(f"Lumine 2 script not found: {cfg.lumine2_script_path}")
     return problems
 
 
-def cmd_run(args) -> int:
+def cmd_run(args, cfg: RunnerConfig) -> int:
     from .supervisor import DryRunBgiRunner, WaypointSupervisor  # noqa: PLC0415
 
-    cfg = RunnerConfig(
-        tp_path=args.tp_path,
-        country=args.country,
-        map_name=args.map_name,
-        top_k=args.top_k,
-        enable_lumine2=args.enable_lumine2,
-        hygiene_interval_sec=args.hygiene_interval,
-        hop_timeout_sec=args.hop_timeout,
-    )
     lumine2_runner = None
     if args.dry_run:
         bgi_runner = DryRunBgiRunner()
         if cfg.enable_lumine2:
+            from dataclasses import replace  # noqa: PLC0415
+
             from .lumine2_fallback import Lumine2Runner  # noqa: PLC0415
 
+            sim_cfg = replace(cfg, lumine2_script_path=cfg.lumine2_script_path or "start-lumine2.ps1")
             lumine2_runner = Lumine2Runner(
-                cfg, executor=lambda cmd, t: (0, False), health_fn=lambda: {"ok": True}, execution_dir="scratch"
+                sim_cfg, executor=lambda cmd, t: (0, False), health_fn=lambda: {"ok": True}, execution_dir="scratch"
             )
     else:
         problems = _live_preflight(cfg)
@@ -140,7 +160,7 @@ def cmd_run(args) -> int:
         if cfg.enable_lumine2:
             lumine2_runner = Lumine2Runner(cfg)
 
-    wps = _load(args)
+    wps = _load(cfg)
     if wps is None:
         return 2
     sup = WaypointSupervisor(
@@ -153,16 +173,15 @@ def cmd_run(args) -> int:
     return 0
 
 
-def cmd_status(args) -> int:
+def cmd_status(args, cfg: RunnerConfig) -> int:
     state = PilotState.load(args.state_path)
     _out(f"state={args.state_path} exists={Path(args.state_path).exists()}")
     _out(f"unlocked={len(state.unlocked_ids)} quest_locked={len(state.quest_locked_ids)} "
          f"failed_hop_targets={len(state.failed_hops)} history={len(state.history)}")
-    if args.tp_path:
-        if not Path(args.tp_path).exists():
-            _out(f"error: tp.json not found: {args.tp_path}")
+    if cfg.tp_path:  # optional for status
+        wps = _load(cfg)
+        if wps is None:
             return 2
-        wps = load_waypoints(args.tp_path, country=args.country or None, map_name=args.map_name)
         done = set(state.unlocked_ids) | set(state.quest_locked_ids)
         _out(f"total={len(wps)} pending={sum(1 for i in wps if i not in done)}")
     if state.quest_locked_ids:
@@ -175,7 +194,12 @@ def cmd_status(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return {"plan": cmd_plan, "run": cmd_run, "status": cmd_status}[args.cmd](args)
+    try:
+        cfg = _config(args)
+    except (ConfigError, OSError, ValueError) as exc:
+        _out(f"error: {exc}")
+        return 2
+    return {"plan": cmd_plan, "run": cmd_run, "status": cmd_status}[args.cmd](args, cfg)
 
 
 if __name__ == "__main__":

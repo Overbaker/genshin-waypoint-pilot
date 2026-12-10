@@ -1,4 +1,4 @@
-"""Bounded Lumine 2 3D rescue (local CASTOR relay, 0 cloud tokens)."""
+"""Bounded Lumine 2 3D rescue via a self-hosted inference relay (0 cloud tokens)."""
 
 from __future__ import annotations
 
@@ -32,11 +32,13 @@ MENU_THOUGHT_KEYWORDS = (
 
 
 def check_relay_health(
-    url: str = "http://100.73.98.27:8000/health",
+    url: str,
     timeout_sec: float = 5.0,
     opener: Any | None = None,
 ) -> dict:
     """GET the relay health endpoint, always bypassing local proxies."""
+    if not url:
+        return {"ok": False, "status": None, "busy": None, "error": "relay_health_url is not configured"}
     opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(url, timeout=timeout_sec) as resp:
@@ -74,11 +76,11 @@ def build_lumine2_command(
         "-File",
         config.lumine2_script_path,
         "-Game",
-        "genshin_impact_cn",
+        config.lumine2_game,
         "-ProcessName",
-        "YuanShen.exe",
+        config.lumine2_process_name,
         "-FrameSize",
-        "960x540",
+        config.lumine2_frame_size,
         "-UserMousePauseMs",
         "1500",
         "-StartDelay",
@@ -225,6 +227,8 @@ class Lumine2Runner:
                 details=details,
             )
 
+        if not self.config.lumine2_script_path:
+            return res(False, "error", "lumine2_script_path is not configured")
         health = self.health_fn()
         if not health.get("ok"):
             return res(False, "error", f"relay unhealthy: {health.get('error') or health}")

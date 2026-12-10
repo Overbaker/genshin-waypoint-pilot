@@ -6,10 +6,12 @@ Build a **token-minimal**, testable Python package (`waypoint_pilot`, `src/` lay
 1. **Elevation-Aware 3D Planner** (`planner.py`): picks Statues of the Seven first, then ranks Top-K unlocked start points using 3D elevation penalties.
 2. **BetterGI 2D Bridge** (`bgi_bridge.py`): generates BetterGI `0.67.0` `AutoPathing` + `ScriptGroup` JSONs and incrementally parses BetterGI Chinese logs.
 3. **Deterministic Hygiene Watchdog** (`hygiene.py`): runs every `10–15s` with **0 LLM tokens** via pluggable probes (log, focus, KO, timeout, unlock check), enforces mutual exclusion between BetterGI and Lumine 2, aborts stuck loops early, schedules Statue revives, and trips circuit breakers.
-4. **Bounded Lumine 2 Fallback** (`lumine2_fallback.py`): optional tightly capped (`MaxSteps=220`, `60s` timeout) 3D rescue via `start-lumine2.ps1` on CASTOR's local RTX 5080 relay (`http://100.73.98.27:8000`) with JSONL menu-drift detection.
+4. **Bounded Lumine 2 Fallback** (`lumine2_fallback.py`): optional tightly capped (`MaxSteps=220`, `60s` timeout) 3D rescue via `start-lumine2.ps1` on a self-hosted inference relay (URL from configuration) with JSONL menu-drift detection.
 5. **Supervisor & CLI** (`supervisor.py`, `cli.py`): stateful orchestration with JSON `state.json` persistence, `--dry-run` simulation, and pluggable runners.
 
-> **Important cross-platform rule:** Do NOT import Win32-only libraries (`pywin32`, `ctypes.windll`) or `cv2`/`psutil` at module import time. Keep Windows/OpenCV helpers optional or behind injected probe interfaces so everything imports and passes unit tests cleanly on Linux (`india-vps`) and Windows (`han`).
+> **Important cross-platform rule:** Do NOT import Win32-only libraries (`pywin32`, `ctypes.windll`) or `cv2`/`psutil` at module import time. Keep Windows/OpenCV helpers optional or behind injected probe interfaces so everything imports and passes unit tests cleanly on Linux and Windows.
+
+> **Public-repository rule:** never hardcode machine-specific configuration (install paths, hostnames, IPs, relay URLs, account names). Such fields default to `""` and are supplied by `config.py` (JSON file < `WAYPOINT_PILOT_*` env vars < CLI flags); `config.example.json` contains placeholders only.
 
 ---
 
@@ -21,11 +23,13 @@ genshin-waypoint-pilot/
 ├── pyproject.toml
 ├── README.md
 ├── SPEC.md
+├── config.example.json
 ├── src/
 │   └── waypoint_pilot/
 │       ├── __init__.py
 │       ├── __main__.py
 │       ├── models.py
+│       ├── config.py
 │       ├── planner.py
 │       ├── bgi_bridge.py
 │       ├── hygiene.py
@@ -36,6 +40,7 @@ genshin-waypoint-pilot/
     ├── __init__.py
     ├── test_planner.py
     ├── test_bgi_bridge.py
+    ├── test_config.py
     └── test_hygiene_and_supervisor.py
 ```
 
@@ -71,7 +76,7 @@ Dataclasses + JSON persistence helpers:
   - `history: list[dict]` (append hop attempt records: `target_id`, `start_id`, `backend`, `outcome`, `reason`, `elapsed_sec`, `notes`)
   - `save(path)` & `load(path)` classmethod/functions (creating parent dirs automatically).
 - `RunnerConfig`:
-  - `tp_path: str = r"C:\Program Files\BetterGI\GameTask\AutoTrackPath\Assets\tp.json"`
+  - `tp_path: str = ""` (configured)
   - `country: str = "纳塔"`
   - `map_name: str = "Teyvat"`
   - `top_k: int = 3`
@@ -84,12 +89,13 @@ Dataclasses + JSON persistence helpers:
   - `enable_lumine2: bool = False`
   - `lumine2_timeout_sec: float = 60.0`
   - `lumine2_max_steps: int = 220`
-  - `bgi_exe_path: str = r"C:\Program Files\BetterGI\BetterGI.exe"`
+  - `lumine2_game: str = "genshin_impact_cn"`, `lumine2_process_name: str = "YuanShen.exe"`, `lumine2_frame_size: str = "960x540"`
+  - `bgi_exe_path: str = ""` (configured)
   - `bgi_group_name: str = "WaypointPilot"`
   - `bgi_folder_name: str = "WaypointPilot"`
-  - `bgi_log_dir: str = r"C:\Program Files\BetterGI\log"`
-  - `lumine2_script_path: str = r"C:\lumine2\repo\client\start-lumine2.ps1"`
-  - `relay_health_url: str = "http://100.73.98.27:8000/health"`
+  - `bgi_log_dir: str = ""` (configured; empty = `<dir of bgi_exe_path>/log`)
+  - `lumine2_script_path: str = ""` (configured)
+  - `relay_health_url: str = ""` (configured)
   - `revive_statue_first: bool = True`
 - `HopResult`:
   - `success: bool`
@@ -208,14 +214,14 @@ Deterministic periodic watchdog (`0` LLM tokens):
 
 ### 3.5 `lumine2_fallback.py`
 Bounded 3D rescue wrapper (only invoked when `config.enable_lumine2` is True and BGI Top-K starts fail):
-- `check_relay_health(url="http://100.73.98.27:8000/health", timeout_sec=5.0) -> dict`:
+- `check_relay_health(url: str, timeout_sec=5.0) -> dict` (`url` comes from `config.relay_health_url`; empty -> not ok):
   - Uses `urllib.request` with `urllib.request.ProxyHandler({})` (always bypasses local HTTP/HTTPS proxies!).
   - Verifies `status == "ok"` and `busy is False`.
 - `build_lumine2_command(config: RunnerConfig, target: Waypoint, direction_hint: str = "", execution_data_path: str = "execution_data/pilot_rescue.jsonl") -> list[str]`:
   - Builds bounded PowerShell / Python CLI invocation to `start-lumine2.ps1`:
-    - `-Game genshin_impact_cn`
-    - `-ProcessName YuanShen.exe`
-    - `-FrameSize 960x540`
+    - `-Game config.lumine2_game` (default `genshin_impact_cn`)
+    - `-ProcessName config.lumine2_process_name` (default `YuanShen.exe`)
+    - `-FrameSize config.lumine2_frame_size` (default `960x540`)
     - `-UserMousePauseMs 1500`
     - `-StartDelay 3`
     - `-MaxSteps str(config.lumine2_max_steps)` (default `220`)
